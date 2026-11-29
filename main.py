@@ -27,8 +27,9 @@ from lantern_config import DEFAULT_SETTINGS
 from settings_store import load_settings, save_settings
 from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
+from night_mode import load_night_mode, save_night_mode
 
-version = "1.0.78"
+version = "1.0.79"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -73,14 +74,20 @@ def clear_reboot_backoff():
     _save_reboot_count(0)
 
 runtime_settings = LanternSettings(DEFAULT_SETTINGS)
+loaded_settings = load_settings()
+if loaded_settings is not None:
+    runtime_settings.apply(loaded_settings, DEFAULT_SETTINGS)
+night_mode_persisted = load_night_mode()
+initial_brightness = runtime_settings["night_brightness" if night_mode_persisted else "lantern_brightness"]
 lantern_mac = None
-night_mode_current = 100
-night_mode_target = 100
-night_mode_fade_from = 100
-night_mode_fade_to = 100
+night_mode_current = initial_brightness
+night_mode_target = initial_brightness
+night_mode_fade_from = initial_brightness
+night_mode_fade_to = initial_brightness
 night_mode_fade_start = None
 initial_time_sync_complete = False
 night_mode_next_update = 0
+night_mode_next_save = None
 NIGHT_MODE_UPDATE_INTERVAL_MS = 1000  # recompute night mode at most once per second
 PERIODIC_UPDATE_INTERVAL_MS = 15 * 60 * 1000  # check Wi-Fi and update weather every 15 minutes
 TIME_SYNC_INTERVAL_MS = 12 * 60 * 60 * 1000
@@ -95,7 +102,12 @@ hardware = LanternHardware()
 setup_requested = hardware.setup_button_pressed()
 
 if not setup_requested:  # a deliberate setup request should not wait out a reboot backoff
-    hardware.set_candle_duties(3, 70, 3, 70)
+    if night_mode_persisted:
+        red = 100 - 97 * initial_brightness / 100
+        green = 100 - 30 * initial_brightness / 100
+        hardware.set_candle_duties(red, green, red, green)
+    else:
+        hardware.set_candle_duties(3, 70, 3, 70)
     apply_reboot_backoff()
 
 wdt = WDT(timeout=8388)  # 8-second watchdog timer
@@ -308,11 +320,13 @@ def is_night_window(local_hour, start_hour, end_hour):
     return local_hour >= start_hour or local_hour < end_hour
 
 def update_night_mode_state():
-    """Return current brightness, fading over 10s between day and night levels."""
-    global night_mode_current, night_mode_target, night_mode_fade_from, night_mode_fade_to, night_mode_fade_start, night_mode_next_update
+    """Return current brightness, fading over 15s between day and night levels."""
+    global night_mode_current, night_mode_target, night_mode_fade_from, night_mode_fade_to, night_mode_fade_start, night_mode_next_update, night_mode_next_save, night_mode_persisted
     night_mode_fade_time = 15000  # 15 seconds
     if not initial_time_sync_complete:
-        return runtime_settings["lantern_brightness"]
+        night_mode_current = runtime_settings["night_brightness" if night_mode_persisted else "lantern_brightness"]
+        night_mode_target = night_mode_current
+        return night_mode_current
     now = time.ticks_ms()
     # Skip recompute on most frames; the flicker loop calls this far more often than the state can change.
     if night_mode_fade_start is None and time.ticks_diff(now, night_mode_next_update) < 0:
@@ -321,9 +335,18 @@ def update_night_mode_state():
 
     local_hour = lantern_clock.local_hour(time.gmtime()[3])
     # print(f"Local hour: {local_hour}, Night start: {runtime_settings['night_start']}, Night end: {runtime_settings['night_end']}")
-    target = runtime_settings["night_brightness"] if is_night_window(
+    is_night = is_night_window(
         local_hour, runtime_settings["night_start"], runtime_settings["night_end"]
-    ) else runtime_settings["lantern_brightness"]
+    )
+    if is_night == night_mode_persisted:
+        night_mode_next_save = None
+    elif night_mode_next_save is None or time.ticks_diff(now, night_mode_next_save) >= 0:
+        if save_night_mode(is_night):
+            night_mode_persisted = is_night
+            night_mode_next_save = None
+        else:
+            night_mode_next_save = time.ticks_add(now, NIGHT_MODE_UPDATE_INTERVAL_MS)
+    target = runtime_settings["night_brightness" if is_night else "lantern_brightness"]
 
     if night_mode_target != target:
         night_mode_fade_from = night_mode_current
@@ -383,7 +406,7 @@ def update_firmware():
     try:
         gc.collect()
         ugit.safe_pull_all(user='faludi', repository='wind-lantern-firmware', branch=None, token=None,
-                        ssid=nature_client.ssid, password=nature_client.password, ignore=['/README.md', '/LICENSE', '/secrets.py', '/.gitignore', '/reboot_state.json'],
+                        ssid=nature_client.ssid, password=nature_client.password, ignore=['/README.md', '/LICENSE', '/secrets.py', '/.gitignore', '/reboot_state.json', '/night_mode.json', '/night_mode.json.tmp'],
                         isconnected=True, reset_after=True)
         wdt.feed()
         print("Safe firmware pull completed.")
@@ -432,16 +455,7 @@ wind_manager = WindManager(runtime_settings["flicker_intensity"])
 async def main():
     """Load config, connect Wi-Fi, sync time, then periodically refresh settings and wind data."""
     wdt.feed()
-    global lantern_mac, night_mode_current, night_mode_target, night_mode_fade_from, night_mode_fade_to, night_mode_fade_start, initial_time_sync_complete
-    loaded_settings = load_settings()
-    if loaded_settings is not None:
-        apply_settings(loaded_settings, DEFAULT_SETTINGS)
-
-    night_mode_current = runtime_settings["lantern_brightness"]
-    night_mode_target = runtime_settings["lantern_brightness"]
-    night_mode_fade_from = runtime_settings["lantern_brightness"]
-    night_mode_fade_to = runtime_settings["lantern_brightness"]
-    night_mode_fade_start = None
+    global lantern_mac, initial_time_sync_complete
 
     connection = connect_to_wifi()
     if not connection:
@@ -460,9 +474,9 @@ async def main():
 
     initial_time_sync_succeeded = lantern_clock.sync_time()
     if not initial_time_sync_succeeded:
-        print('NTP sync failed, continuing with local time if available.')
+        print('NTP sync failed, keeping the last known night mode until sync succeeds.')
     lantern_clock.refresh_local_offset()
-    initial_time_sync_complete = True
+    initial_time_sync_complete = initial_time_sync_succeeded
 
     schedule = RuntimeSchedule(
         time,
@@ -488,6 +502,7 @@ async def main():
                     print('Syncing time via NTP...')
                     wdt.feed()
                     if lantern_clock.sync_time():
+                        initial_time_sync_complete = True
                         print(f"DateTime: {time.gmtime()[0]}-{time.gmtime()[1]:02}-{time.gmtime()[2]:02} {time.gmtime()[3]:02}:{time.gmtime()[4]:02}:{time.gmtime()[5]:02} UTC  ")
                         schedule.schedule_time_sync(time.ticks_ms())
                     else:
