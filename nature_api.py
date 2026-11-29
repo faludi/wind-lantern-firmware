@@ -11,6 +11,8 @@ import json
 
 __version__ = "0.1.19"
 
+SUCCESS_RESULT_TIMEOUT_MS = 20000
+
 class WifiProvisioningError(Exception):
     """Base class for Wi-Fi provisioning failures."""
 
@@ -280,7 +282,7 @@ class Client:
                             self.wifi_connected = True
                             connected = True
                             state = "success"
-                            result_deadline = time.ticks_add(time.ticks_ms(), 30000)
+                            result_deadline = time.ticks_add(time.ticks_ms(), SUCCESS_RESULT_TIMEOUT_MS)
                             notify("success")
                     else:
                         attempts += 1
