@@ -10,7 +10,7 @@ GUST_LENGTH_HIGH = 15000
 # WIND_REF anchors the scale; an exponent below 1 softens high-speed output and boosts
 # values below the reference, while an exponent above 1 exaggerates the difference.
 WIND_REF = 10
-WIND_EXPONENT = 0.6
+WIND_EXPONENT = 0.7
 
 
 class WindManager:
