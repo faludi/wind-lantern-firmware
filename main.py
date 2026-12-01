@@ -29,7 +29,7 @@ from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 
-version = "1.0.80"
+version = "1.0.81"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -104,10 +104,10 @@ setup_requested = hardware.setup_button_pressed()
 if not setup_requested:  # a deliberate setup request should not wait out a reboot backoff
     if night_mode_persisted:
         red = 100 - 97 * initial_brightness / 100
-        green = 100 - 30 * initial_brightness / 100
+        green = 100 - 70 * initial_brightness / 100
         hardware.set_candle_duties(red, green, red, green)
     else:
-        hardware.set_candle_duties(3, 70, 3, 70)
+        hardware.set_candle_duties(3, 30, 3, 30)
     apply_reboot_backoff()
 
 wdt = WDT(timeout=8388)  # 8-second watchdog timer
@@ -398,7 +398,7 @@ def update_firmware():
         if not candle_running:
             break
         time.sleep_ms(20)
-    hardware.set_candle_duties(3, 70, 3, 70)
+    hardware.set_candle_duties(3, 30, 3, 30)
     gc.collect()
     # ugit blocks for long stretches; feed from a timer, but stop after 3 minutes so a hung update still resets.
     _fw_deadline = time.ticks_add(time.ticks_ms(), 180000)
