@@ -6,8 +6,11 @@ GUST_INTERVAL_LOW = 15000
 GUST_INTERVAL_HIGH = 40000
 GUST_LENGTH_LOW = 3000
 GUST_LENGTH_HIGH = 15000
-WIND_REF = 1
-WIND_EXPONENT = 0.7
+# Wind speeds are scaled as ref * (speed / ref) ** exponent before affecting flicker.
+# WIND_REF anchors the scale; an exponent below 1 softens high-speed output and boosts
+# values below the reference, while an exponent above 1 exaggerates the difference.
+WIND_REF = 10
+WIND_EXPONENT = 0.6
 
 
 class WindManager:
