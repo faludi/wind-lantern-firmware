@@ -5,7 +5,7 @@ DEFAULT_SETTINGS = {
     "address": "350 5th Avenue, New York, NY",
     "latitude": 40.7484773,
     "longitude": -73.9881643,
-    "settings_endpoint": "https://shinyshape.com/windlantern/lantern_checkin.php",
+    "settings_endpoint": "https://windlantern.wabitronics.com/lantern_checkin.php",
     "settings_update_interval": 15,
     "lantern_brightness": 100,
     "night_brightness": 10,
