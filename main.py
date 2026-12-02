@@ -29,7 +29,7 @@ from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 
-version = "1.0.82"
+version = "1.0.83"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -262,7 +262,6 @@ def fetch_address(url):
     
 async def update_settings():
     """Pull remote settings, resolve address to coordinates/timezone, save, and optionally update firmware."""
-    lantern_clock.refresh_local_offset()
     settings = fetch_address(get_settings_url())
     if settings is not None:
         remote_settings = settings.copy()
@@ -502,6 +501,7 @@ async def main():
                     print('Syncing time via NTP...')
                     wdt.feed()
                     if lantern_clock.sync_time():
+                        lantern_clock.refresh_local_offset()
                         initial_time_sync_complete = True
                         print(f"DateTime: {time.gmtime()[0]}-{time.gmtime()[1]:02}-{time.gmtime()[2]:02} {time.gmtime()[3]:02}:{time.gmtime()[4]:02}:{time.gmtime()[5]:02} UTC  ")
                         schedule.schedule_time_sync(time.ticks_ms())
