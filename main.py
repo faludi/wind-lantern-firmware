@@ -29,7 +29,7 @@ from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 
-version = "1.0.83"
+version = "1.0.84"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -231,7 +231,7 @@ def apply_settings(values, fallback=None):
     runtime_settings.apply(values, fallback)
     wind_manager.flicker_intensity = runtime_settings["flicker_intensity"]
 
-def fetch_address(url):
+def fetch_settings(url):
     """GET a URL and return its parsed JSON, or None on error."""
     for attempt in range(3):
         response = None
@@ -261,8 +261,8 @@ def fetch_address(url):
 
     
 async def update_settings():
-    """Pull remote settings, resolve address to coordinates/timezone, save, and optionally update firmware."""
-    settings = fetch_address(get_settings_url())
+    """Pull remote settings, resolve the address to coordinates, save, and optionally update firmware."""
+    settings = fetch_settings(get_settings_url())
     if settings is not None:
         remote_settings = settings.copy()
         remote_settings.pop("latitude", None)
@@ -272,20 +272,19 @@ async def update_settings():
         print("Using Address:", runtime_settings["address"])
         if runtime_settings["address"]:
             try:
-                nature_client.set_location(runtime_settings["address"])
+                address_changed = runtime_settings["address"] != previous_address
                 client_location = nature_client.get_location()
-                if client_location:
-                    runtime_settings.set_location(
-                        client_location['latitude'], client_location['longitude']
-                    )
-                    try:
-                        nature_client.set_timezone_from_location()
-                    except Exception as e:
-                        print('Warning: failed to set timezone from location:', e)
-                    if runtime_settings["address"] != previous_address:
+                if address_changed or not client_location:
+                    nature_client.set_location(runtime_settings["address"])
+                    client_location = nature_client.get_location()
+                    if client_location:
+                        runtime_settings.set_location(
+                            client_location['latitude'], client_location['longitude']
+                        )
+                    else:
+                        raise ValueError('Location lookup returned no coordinates')
+                    if address_changed:
                         fetch_and_display_weather_data()
-                else:
-                    raise ValueError('Location lookup returned no coordinates')
             except Exception as e:
                 print('Error setting location:', e)
         save_settings(get_current_settings())
@@ -468,6 +467,11 @@ async def main():
     if runtime_settings["address"]:
         try:
             nature_client.set_location(runtime_settings["address"])
+            client_location = nature_client.get_location()
+            if client_location:
+                runtime_settings.set_location(
+                    client_location['latitude'], client_location['longitude']
+                )
         except Exception as e:
             print('Warning: initial location setup failed:', e)
 
