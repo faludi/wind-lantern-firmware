@@ -29,7 +29,7 @@ from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 
-version = "1.0.84"
+version = "1.0.85"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -78,6 +78,7 @@ loaded_settings = load_settings()
 if loaded_settings is not None:
     runtime_settings.apply(loaded_settings, DEFAULT_SETTINGS)
 night_mode_persisted = load_night_mode()
+night_mode_active = night_mode_persisted
 initial_brightness = runtime_settings["night_brightness" if night_mode_persisted else "lantern_brightness"]
 lantern_mac = None
 night_mode_current = initial_brightness
@@ -89,6 +90,7 @@ initial_time_sync_complete = False
 night_mode_next_update = 0
 night_mode_next_save = None
 NIGHT_MODE_UPDATE_INTERVAL_MS = 1000  # recompute night mode at most once per second
+NIGHT_FLICKER_MULTIPLIER = 1.2
 PERIODIC_UPDATE_INTERVAL_MS = 15 * 60 * 1000  # check Wi-Fi and update weather every 15 minutes
 TIME_SYNC_INTERVAL_MS = 12 * 60 * 60 * 1000
 
@@ -319,7 +321,7 @@ def is_night_window(local_hour, start_hour, end_hour):
 
 def update_night_mode_state():
     """Return current brightness, fading over 15s between day and night levels."""
-    global night_mode_current, night_mode_target, night_mode_fade_from, night_mode_fade_to, night_mode_fade_start, night_mode_next_update, night_mode_next_save, night_mode_persisted
+    global night_mode_current, night_mode_target, night_mode_fade_from, night_mode_fade_to, night_mode_fade_start, night_mode_next_update, night_mode_next_save, night_mode_persisted, night_mode_active
     night_mode_fade_time = 15000  # 15 seconds
     if not initial_time_sync_complete:
         night_mode_current = runtime_settings["night_brightness" if night_mode_persisted else "lantern_brightness"]
@@ -336,6 +338,7 @@ def update_night_mode_state():
     is_night = is_night_window(
         local_hour, runtime_settings["night_start"], runtime_settings["night_end"]
     )
+    night_mode_active = is_night
     if is_night == night_mode_persisted:
         night_mode_next_save = None
     elif night_mode_next_save is None or time.ticks_diff(now, night_mode_next_save) >= 0:
@@ -435,6 +438,9 @@ def light_candle():
         factor = wind_manager.get_wind_factor()
         intensity = wind_manager.get_intensity()
         brightness_level = update_night_mode_state()
+        if night_mode_active:
+            factor *= NIGHT_FLICKER_MULTIPLIER
+            intensity = 1 - (1 - intensity) * NIGHT_FLICKER_MULTIPLIER
         hardware.set_primary_duties(
             scale_brightness(100 - min(random.uniform(95-factor, 100) * intensity, 100), brightness_level),
             scale_brightness(100 - min(random.uniform(69-factor-runtime_settings["color_temperature"], 70-runtime_settings["color_temperature"]) * intensity, 100), brightness_level),
