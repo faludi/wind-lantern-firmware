@@ -9,7 +9,7 @@ import machine
 import ntptime
 import json
 
-__version__ = "0.1.19"
+__version__ = "0.1.20"
 
 SUCCESS_RESULT_TIMEOUT_MS = 15000
 
