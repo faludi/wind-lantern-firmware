@@ -53,13 +53,30 @@ _PORTAL_PAGE = (
     '<body>'
     '<h2>Wi-Fi Setup</h2>{msg}<div style="white-space:pre-wrap;line-height:1.5">{instructions}</div>'
     '<p id="form-status" role="status" aria-live="polite" hidden>Connecting to the network...</p>'
+    '<form id="refresh-form" method="GET" action="/refresh" onsubmit="return refreshNetworks(event)"></form>'
     '<form method="POST" action="/save" onsubmit="document.getElementById(\'form-status\').hidden=false">'
-    '<fieldset onchange="updateNetwork()"><legend>Nearby networks</legend>{opts}'
+    '<fieldset onchange="updateNetwork()"><legend>Nearby networks</legend><div id="network-list">{opts}</div>'
+    '<button id="refresh" type="submit" form="refresh-form">Refresh networks</button>'
+    '<p id="refresh-status" role="status" aria-live="polite"></p>'
     '<div id="manual"><label for="s">Other network name (SSID)</label>'
     '<input id="s" type="text" name="ssid" maxlength="32" value="{ssid}" '
     'autocapitalize="none" autocorrect="off" spellcheck="false"></div></fieldset>'
     '<script>function updateNetwork(){{var selected=document.getElementById("other").checked;'
     'document.getElementById("manual").hidden=!selected;document.getElementById("s").required=selected;}}'
+    'function refreshNetworks(event){{'
+    'if(!window.fetch||!window.DOMParser)return true;event.preventDefault();'
+    'var button=document.getElementById("refresh"),status=document.getElementById("refresh-status");'
+    'button.disabled=true;status.textContent="Scanning for networks...";'
+    'fetch("/refresh",{{cache:"no-store"}}).then(function(r){{if(!r.ok)throw new Error("Refresh failed");return r.text();}})'
+    '.then(function(html){{var list=new DOMParser().parseFromString(html,"text/html").getElementById("network-list");'
+    'if(!list)throw new Error("Refresh failed");'
+    'var current=document.querySelector(\'input[name="network"]:checked\'),value=current&&current.value;'
+    'document.getElementById("network-list").innerHTML=list.innerHTML;'
+    'var choices=document.querySelectorAll(\'input[name="network"]\');'
+    'if(current)for(var i=0;i<choices.length;i++){{choices[i].checked=choices[i].value===value;}}'
+    'updateNetwork();status.textContent="Network list refreshed.";}})'
+    '.catch(function(){{status.textContent="Could not refresh networks. Please try again.";}})'
+    '.then(function(){{button.disabled=false;}});return false;}}'
     'updateNetwork();</script>'
     '<label for="wifi-key">Passphrase<br><span class="hint">8-63 characters, leave blank for an open network</span></label>'
     '<input name="wifi_key" id="wifi-key" type="password" maxlength="63" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">'
@@ -101,15 +118,11 @@ def _html_escape(text):
     return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
             .replace('"', "&quot;").replace("'", "&#39;"))
 
-def _provisioning_ssid(form, ssids):
+def _provisioning_ssid(form):
     choice = form.get("network", "")
     if choice == "other":
         return form.get("ssid", "")
-    try:
-        index = int(choice)
-    except ValueError:
-        return ""
-    return ssids[index] if 0 <= index < len(ssids) else ""
+    return choice[5:] if choice.startswith("ssid:") else ""
 
 class Client:
     def __init__(self, ssid, password, debug_mode=False, watchdog=None):
@@ -215,11 +228,14 @@ class Client:
         sta = network.WLAN(network.STA_IF)
         sta.active(True)
         ssids = self._scan_ssids(sta)
+        scan_failed = ssids is None
+        if scan_failed:
+            ssids = []
         ap = network.WLAN(network.AP_IF)
         http = dns = None
         connected = False
         attempts = 0
-        error = ""
+        error = "Could not scan for networks. Please refresh the list." if scan_failed else ""
         ssid_hint = ""
         state = "idle"
         pending = None
@@ -327,6 +343,23 @@ class Client:
                         except OSError:
                             pass
                         return self.ssid, self.password
+                    if method == "GET" and path == "/refresh":
+                        if connected or state == "ended":
+                            page = _WAIT_PAGE
+                        else:
+                            scanned = self._scan_ssids(sta)
+                            if scanned is None:
+                                page = _MESSAGE_PAGE.format(
+                                    title="Scan failed", text="Could not scan for networks. Please try again.")
+                                page = page.replace("</body>", '<p><a href="/">Back to setup</a></p></body>')
+                                self._send_http(conn, "503 Service Unavailable", page, "Cache-Control: no-store\r\n")
+                                continue
+                            ssids = scanned
+                            error = ""
+                            page = self._portal_form(
+                                ssids, error, ssid_hint, device_mac, display_firmware_version, instructions)
+                        self._send_http(conn, "200 OK", page, "Cache-Control: no-store\r\n")
+                        continue
                     if not (method == "POST" and path == "/save"):
                         if method == "GET" and path == "/":
                             page = _WAIT_PAGE if connected or state == "ended" else self._portal_form(
@@ -339,7 +372,7 @@ class Client:
                     if connected or state == "ended":
                         self._send_http(conn, "200 OK", _WAIT_PAGE)
                         continue
-                    new_ssid = _provisioning_ssid(form, ssids)
+                    new_ssid = _provisioning_ssid(form)
                     new_pass = form.get("wifi_key", form.get("password", ""))
                     if not 1 <= len(new_ssid.encode()) <= 32:
                         error = "The network name must be 1-32 characters."
@@ -386,11 +419,13 @@ class Client:
             ap.active(False)
 
     def _scan_ssids(self, sta):
-        """Return up to 20 nearby SSIDs, strongest first."""
+        """Return up to 20 nearby SSIDs, strongest first, or None if scanning fails."""
         try:
             results = sta.scan()
-        except OSError:
-            return []
+        except OSError as e:
+            print("Wi-Fi scan failed:", e)
+            if self.watchdog: self.watchdog.feed()
+            return None
         if self.watchdog: self.watchdog.feed()
         best = {}
         for entry in results:
@@ -461,9 +496,9 @@ class Client:
     def _portal_form(self, ssids, error, ssid_hint, device_mac, firmware_version,
                      instructions=_DEFAULT_PORTAL_INSTRUCTIONS):
         opts = "".join(
-            '<label class="network"><input type="radio" name="network" value="%d" required%s> %s</label>'
-            % (index, " checked" if ssid_hint == ssid else "", _html_escape(ssid))
-            for index, ssid in enumerate(ssids)
+            '<label class="network"><input type="radio" name="network" value="ssid:%s" required%s> %s</label>'
+            % (_html_escape(ssid), " checked" if ssid_hint == ssid else "", _html_escape(ssid))
+            for ssid in ssids
         )
         other_selected = (bool(ssid_hint) and ssid_hint not in ssids) or not ssids
         other = ('<label class="network"><input id="other" type="radio" name="network" '
