@@ -47,3 +47,16 @@ def save_settings(settings, path=CONFIG_FILE):
     except Exception as error:
         print("Error saving config:", error)
         return False
+
+
+def settings_persisted(settings, path=CONFIG_FILE):
+    try:
+        with open(path, "r") as config_file:
+            saved = json.loads(config_file.read())
+        if not isinstance(saved, dict):
+            print("Error verifying saved configuration: configuration must be a JSON object")
+            return False
+        return settings_match(saved, settings)
+    except (OSError, ValueError, TypeError) as error:
+        print("Error verifying saved configuration:", error)
+        return False

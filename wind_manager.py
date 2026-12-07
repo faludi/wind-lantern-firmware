@@ -36,6 +36,10 @@ class WindManager:
         self.gusts = wind_gusts
         self._calc_wind_factor(self.speed, self.gusts)
 
+    def set_flicker_intensity(self, flicker_intensity):
+        self.flicker_intensity = flicker_intensity
+        self._calc_wind_factor(self.speed, self.gusts)
+
     def get_wind(self):
         """Return gust speed while gusting, otherwise steady wind speed."""
         if self.gusting:

@@ -9,7 +9,7 @@ import machine
 import ntptime
 import json
 
-__version__ = "0.1.20"
+__version__ = "0.1.21"
 
 SUCCESS_RESULT_TIMEOUT_MS = 15000
 
@@ -621,11 +621,13 @@ class Client:
                     "latitude": location_data[0]["lat"],
                     "longitude": location_data[0]["lon"]
                 }
+                return True
 
             else:
                 raise ValueError("Location not found")
         except Exception as e:
             print('Error fetching location data:', e)
+            return False
 
     def set_coordinates(self, latitude, longitude):
         """Set the client's location directly from latitude and longitude."""

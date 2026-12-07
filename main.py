@@ -24,12 +24,13 @@ from lantern_hardware import LanternHardware
 from runtime_schedule import RuntimeSchedule
 from wind_manager import WindManager
 from lantern_config import DEFAULT_SETTINGS
-from settings_store import load_settings, save_settings
+from settings_store import load_settings, save_settings, settings_persisted
 from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
+from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
 
-version = "1.0.88"
+version = "1.0.89"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -74,6 +75,7 @@ def clear_reboot_backoff():
     _save_reboot_count(0)
 
 runtime_settings = LanternSettings(DEFAULT_SETTINGS)
+fast_update = FastUpdate(time)
 loaded_settings = load_settings()
 if loaded_settings is not None:
     runtime_settings.apply(loaded_settings, DEFAULT_SETTINGS)
@@ -81,6 +83,7 @@ night_mode_persisted = load_night_mode()
 night_mode_active = night_mode_persisted
 initial_brightness = runtime_settings["night_brightness" if night_mode_persisted else "lantern_brightness"]
 lantern_mac = None
+last_reported_revision = None
 night_mode_current = initial_brightness
 night_mode_target = initial_brightness
 night_mode_fade_from = initial_brightness
@@ -206,7 +209,8 @@ if setup_requested:
 
 def get_settings_url():
     """Build the remote settings URL identifying this lantern and firmware version."""
-    return runtime_settings["settings_endpoint"] + '?mac=' + get_lantern_mac() + '&version=' + version
+    return (runtime_settings["settings_endpoint"] + '?mac=' + get_lantern_mac() + '&version=' + version
+            + '&fast_interval=' + str(FAST_UPDATE_INTERVAL_MS // 1000))
 
 def fetch_and_display_weather_data():
     """Fetch current weather data and display the wind conditions."""
@@ -231,7 +235,32 @@ def get_current_settings():
 def apply_settings(values, fallback=None):
     """Normalize and apply a full or partial settings update."""
     runtime_settings.apply(values, fallback)
-    wind_manager.flicker_intensity = runtime_settings["flicker_intensity"]
+    if wind_manager.flicker_intensity != runtime_settings["flicker_intensity"]:
+        wind_manager.set_flicker_intensity(runtime_settings["flicker_intensity"])
+
+def post_checkin_action(payload, url=None):
+    response = None
+    try:
+        wdt.feed()
+        response = requests.post(url if url is not None else get_settings_url(), json=payload, timeout=8)
+        if response.status_code != 200:
+            print("Settings action failed with HTTP status:", response.status_code)
+            return False
+        result = response.json()
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            print("Settings action returned an invalid response:", result)
+            return False
+        return result
+    except Exception as error:
+        print("Error sending settings action:", error)
+        return False
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception as error:
+                print("Error closing settings response:", error)
+        gc.collect()
 
 def fetch_settings(url):
     """GET a URL and return its parsed JSON, or None on error."""
@@ -244,8 +273,12 @@ def fetch_settings(url):
             wdt.feed()
             response = requests.get(url, timeout=8)
             print('Response code: ', response.status_code)
+            if response.status_code != 200:
+                raise ValueError("Settings HTTP status: %s" % response.status_code)
             text = response.text
             config_raw = json.loads(text)
+            if not isinstance(config_raw, dict) or "error" in config_raw:
+                raise ValueError("Invalid settings response")
             print('Configuration: ', config_raw)
             return config_raw
         except Exception as e:
@@ -264,20 +297,34 @@ def fetch_settings(url):
     
 async def update_settings():
     """Pull remote settings, resolve the address to coordinates, save, and optionally update firmware."""
-    settings = fetch_settings(get_settings_url())
+    global last_reported_revision
+    activated = False
+    if fast_update.request_id is not None:
+        result = post_checkin_action({"action": "activate_fast", "request_id": fast_update.request_id})
+        if result and "fast_update_until" in result and "fast_update_remaining" in result:
+            activated = True
+            if fast_update.set_remote(result["fast_update_until"], result["fast_update_remaining"]):
+                fast_update.accepted()
+        elif result:
+            print("Fast update activation response is missing its expiry")
+    settings_url = get_settings_url()
+    settings = fetch_settings(settings_url)
     if settings is not None:
-        remote_settings = settings.copy()
-        remote_settings.pop("latitude", None)
-        remote_settings.pop("longitude", None)
+        if "fast_update_until" in settings and "fast_update_remaining" in settings:
+            fast_update.set_remote(settings["fast_update_until"], settings["fast_update_remaining"])
         previous_address = runtime_settings["address"]
-        apply_settings(remote_settings)
-        print("Using Address:", runtime_settings["address"])
-        if runtime_settings["address"]:
-            try:
+        try:
+            remote_settings = settings.copy()
+            remote_settings.pop("latitude", None)
+            remote_settings.pop("longitude", None)
+            apply_settings(remote_settings)
+            print("Using Address:", runtime_settings["address"])
+            if runtime_settings["address"]:
                 address_changed = runtime_settings["address"] != previous_address
                 client_location = nature_client.get_location()
                 if address_changed or not client_location:
-                    nature_client.set_location(runtime_settings["address"])
+                    if not nature_client.set_location(runtime_settings["address"]):
+                        raise ValueError('Location lookup failed')
                     client_location = nature_client.get_location()
                     if client_location:
                         runtime_settings.set_location(
@@ -287,20 +334,44 @@ async def update_settings():
                         raise ValueError('Location lookup returned no coordinates')
                     if address_changed:
                         fetch_and_display_weather_data()
-            except Exception as e:
-                print('Error setting location:', e)
-        save_settings(get_current_settings())
+            save_settings(get_current_settings())
+            if not settings_persisted(get_current_settings()):
+                raise OSError("Settings were not saved")
+            applied = True
+        except Exception as error:
+            print("Error applying settings:", error)
+            runtime_settings.apply({"address": previous_address})
+            applied = False
+        if not applied:
+            last_reported_revision = None
+        revision = settings.get("settings_revision")
+        if isinstance(revision, int) and revision > 0 and (not applied or revision != last_reported_revision):
+            reported = post_checkin_action({
+                "action": "report_settings", "revision": revision,
+                "status": "applied" if applied else "failed",
+            }, settings_url)
+            if reported and applied:
+                last_reported_revision = revision
         if settings.get('update_firmware') is True:
             update_firmware()
     else:
-        print("Using default settings")
+        print("Keeping existing settings")
+    return activated
 
-async def wait_with_watchdog(milliseconds):
-    """Async sleep for the given duration while feeding the watchdog each second."""
+async def wait_with_watchdog(milliseconds, button_held):
+    """Wait for the next deadline, or a new debounced setup-button press."""
     start_time = time.ticks_ms()
     while time.ticks_diff(time.ticks_ms(), start_time) < milliseconds:
         wdt.feed()
-        await asyncio.sleep_ms(1000)
+        pressed = hardware.setup_button_pressed()
+        if pressed and not button_held:
+            button_held = True
+            if fast_update.request():
+                return button_held, True
+        elif not pressed:
+            button_held = False
+        await asyncio.sleep_ms(min(100, max(1, milliseconds - time.ticks_diff(time.ticks_ms(), start_time))))
+    return button_held, False
 
 
 def scale_brightness(duty, brightness_override=None):
@@ -407,7 +478,7 @@ def update_firmware():
     try:
         gc.collect()
         ugit.safe_pull_all(user='faludi', repository='wind-lantern-firmware', branch=None, token=None,
-                        ssid=nature_client.ssid, password=nature_client.password, ignore=['/README.md', '/LICENSE', '/secrets.py', '/.gitignore', '/reboot_state.json', '/night_mode.json', '/night_mode.json.tmp'],
+                        ssid=nature_client.ssid, password=nature_client.password, ignore=['/README.md', '/LICENSE', '/secrets.py', '/.gitignore', '/reboot_state.json', '/night_mode.json', '/night_mode.json.tmp', '/fast_update_request.json', '/fast_update_request.json.tmp', '/fast_update_state.json', '/fast_update_state.json.tmp'],
                         isconnected=True, reset_after=True)
         wdt.feed()
         print("Safe firmware pull completed.")
@@ -486,6 +557,7 @@ async def main():
         print('NTP sync failed, keeping the last known night mode until sync succeeds.')
     lantern_clock.refresh_local_offset()
     initial_time_sync_complete = initial_time_sync_succeeded
+    fast_update.restore(initial_time_sync_succeeded)
 
     schedule = RuntimeSchedule(
         time,
@@ -494,13 +566,16 @@ async def main():
         initial_time_sync_succeeded,
     )
     first_cycle_complete = False
+    button_held = False
     while True:
         wdt.feed()
         now = time.ticks_ms()
         if schedule.settings_due(now):
-            await update_settings()
+            activated = await update_settings()
+            interval = (FAST_UPDATE_INTERVAL_MS if fast_update.active() or fast_update.request_id is not None or activated
+                        else runtime_settings["settings_update_interval"] * 60 * 1000)
             schedule.schedule_settings_update(
-                time.ticks_ms(), runtime_settings["settings_update_interval"] * 60 * 1000
+                time.ticks_ms(), interval
             )
 
         if schedule.periodic_due(time.ticks_ms()):
@@ -513,6 +588,7 @@ async def main():
                     if lantern_clock.sync_time():
                         lantern_clock.refresh_local_offset()
                         initial_time_sync_complete = True
+                        fast_update.restore(True)
                         print(f"DateTime: {time.gmtime()[0]}-{time.gmtime()[1]:02}-{time.gmtime()[2]:02} {time.gmtime()[3]:02}:{time.gmtime()[4]:02}:{time.gmtime()[5]:02} UTC  ")
                         schedule.schedule_time_sync(time.ticks_ms())
                     else:
@@ -527,7 +603,9 @@ async def main():
             clear_reboot_backoff()
             first_cycle_complete = True
 
-        await wait_with_watchdog(schedule.wait_ms(time.ticks_ms()))
+        button_held, requested = await wait_with_watchdog(schedule.wait_ms(time.ticks_ms()), button_held)
+        if requested:
+            schedule.schedule_settings_update(time.ticks_ms(), 0)
 
 # Create an Event Loop
 loop = asyncio.get_event_loop()
