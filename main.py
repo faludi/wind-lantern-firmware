@@ -30,7 +30,7 @@ from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
 
-version = "1.0.89"
+version = "1.0.90"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -102,6 +102,8 @@ SETUP_AP_TIMEOUT_SECONDS = 600
 
 terminateThread = False
 candle_running = False
+candle_output_lock = _thread.allocate_lock()
+FAST_UPDATE_ACKNOWLEDGMENT_MS = 500
 
 hardware = LanternHardware()
 setup_requested = hardware.setup_button_pressed()
@@ -358,6 +360,16 @@ async def update_settings():
         print("Keeping existing settings")
     return activated
 
+async def acknowledge_fast_update():
+    candle_output_lock.acquire()
+    try:
+        hardware.set_status_color(0, 100, 0)
+        wdt.feed()
+        await asyncio.sleep_ms(FAST_UPDATE_ACKNOWLEDGMENT_MS)
+    finally:
+        candle_output_lock.release()
+
+
 async def wait_with_watchdog(milliseconds, button_held):
     """Wait for the next deadline, or a new debounced setup-button press."""
     start_time = time.ticks_ms()
@@ -367,6 +379,7 @@ async def wait_with_watchdog(milliseconds, button_held):
         if pressed and not button_held:
             button_held = True
             if fast_update.request():
+                await acknowledge_fast_update()
                 return button_held, True
         elif not pressed:
             button_held = False
@@ -499,6 +512,13 @@ def rand_flicker_sleep():
     """Sleep a random 30-100 ms between flicker updates."""
     time.sleep(random.randint(3, 10) / 100.0)
 
+def set_candle_output(set_duties, red, green):
+    candle_output_lock.acquire()
+    try:
+        set_duties(red, green)
+    finally:
+        candle_output_lock.release()
+
 def light_candle():
     """Thread loop: drive the red/green PWM channels to simulate a wind-affected candle."""
     global wind_manager, candle_running
@@ -512,12 +532,12 @@ def light_candle():
         if night_mode_active:
             factor *= NIGHT_FLICKER_MULTIPLIER
             intensity = 1 - (1 - intensity) * NIGHT_FLICKER_MULTIPLIER
-        hardware.set_primary_duties(
+        set_candle_output(hardware.set_primary_duties,
             scale_brightness(100 - min(random.uniform(95-factor, 100) * intensity, 100), brightness_level),
             scale_brightness(100 - min(random.uniform(69-factor-runtime_settings["color_temperature"], 70-runtime_settings["color_temperature"]) * intensity, 100), brightness_level),
         )
         rand_flicker_sleep()        
-        hardware.set_secondary_duties(
+        set_candle_output(hardware.set_secondary_duties,
             scale_brightness(100 - min(random.uniform(95-factor, 100) * intensity, 100), brightness_level),
             scale_brightness(100 - min(random.uniform(69-factor-runtime_settings["color_temperature"], 70-runtime_settings["color_temperature"]) * intensity, 100), brightness_level),
         )
