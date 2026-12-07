@@ -30,7 +30,7 @@ from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
 
-version = "1.0.90"
+version = "1.0.91"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -103,7 +103,8 @@ SETUP_AP_TIMEOUT_SECONDS = 600
 terminateThread = False
 candle_running = False
 candle_output_lock = _thread.allocate_lock()
-FAST_UPDATE_ACKNOWLEDGMENT_MS = 500
+FAST_UPDATE_ACKNOWLEDGMENT_MS = 1000
+FAST_UPDATE_ACTIVE_ACKNOWLEDGMENT_MS = 200
 
 hardware = LanternHardware()
 setup_requested = hardware.setup_button_pressed()
@@ -360,12 +361,12 @@ async def update_settings():
         print("Keeping existing settings")
     return activated
 
-async def acknowledge_fast_update():
+async def acknowledge_fast_update(duration_ms):
     candle_output_lock.acquire()
     try:
         hardware.set_status_color(0, 100, 0)
         wdt.feed()
-        await asyncio.sleep_ms(FAST_UPDATE_ACKNOWLEDGMENT_MS)
+        await asyncio.sleep_ms(duration_ms)
     finally:
         candle_output_lock.release()
 
@@ -378,9 +379,12 @@ async def wait_with_watchdog(milliseconds, button_held):
         pressed = hardware.setup_button_pressed()
         if pressed and not button_held:
             button_held = True
+            was_active = fast_update.active()
             if fast_update.request():
-                await acknowledge_fast_update()
+                await acknowledge_fast_update(FAST_UPDATE_ACKNOWLEDGMENT_MS)
                 return button_held, True
+            if was_active:
+                await acknowledge_fast_update(FAST_UPDATE_ACTIVE_ACKNOWLEDGMENT_MS)
         elif not pressed:
             button_held = False
         await asyncio.sleep_ms(min(100, max(1, milliseconds - time.ticks_diff(time.ticks_ms(), start_time))))
