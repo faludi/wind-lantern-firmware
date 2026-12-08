@@ -30,7 +30,7 @@ from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
 
-version = "1.0.92"
+version = "1.0.93"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -105,7 +105,7 @@ candle_running = False
 candle_output_lock = _thread.allocate_lock()
 FAST_UPDATE_ACKNOWLEDGMENT_MS = 500
 FAST_UPDATE_ACTIVE_ACKNOWLEDGMENT_MS = 200
-FAST_UPDATE_LONG_PRESS_ACKNOWLEDGMENT_MS = 1500
+FAST_UPDATE_LONG_PRESS_ACKNOWLEDGMENT_MS = 2500
 BUTTON_LONG_PRESS_MS = 5000
 
 hardware = LanternHardware()
@@ -378,7 +378,7 @@ async def wait_with_watchdog(milliseconds, button_state):
     """Wait for the next deadline while detecting setup-button clicks and holds."""
     def request_long_press_mode_change():
         if fast_update.active():
-            return fast_update.request("deactivate_fast"), (100, 100, 0)
+            return fast_update.request("deactivate_fast"), (0, 0, 100)
         return fast_update.request(), (0, 100, 0)
 
     start_time = time.ticks_ms()
