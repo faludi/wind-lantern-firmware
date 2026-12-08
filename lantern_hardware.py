@@ -63,8 +63,11 @@ class LanternHardware:
 
     def set_status_color(self, red, green, blue=0):
         self.set_candle_duties(100 - red, 100 - green, 100 - red, 100 - green)
-        self.blue.value(0 if blue else 1)
-        self.blue_2.value(0 if blue else 1)
+        self.set_blue(blue)
+
+    def set_blue(self, on):
+        self.blue.value(0 if on else 1)
+        self.blue_2.value(0 if on else 1)
 
     def setup_button_pressed(self):
         """Return whether the active-low setup button is held, after debounce."""

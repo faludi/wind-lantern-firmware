@@ -30,7 +30,7 @@ from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
 
-version = "1.0.93"
+version = "1.0.94"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -371,7 +371,10 @@ async def acknowledge_fast_update(duration_ms, color=(0, 100, 0)):
         wdt.feed()
         await asyncio.sleep_ms(duration_ms)
     finally:
-        candle_output_lock.release()
+        try:
+            hardware.set_blue(False)
+        finally:
+            candle_output_lock.release()
 
 
 async def wait_with_watchdog(milliseconds, button_state):
