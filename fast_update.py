@@ -17,10 +17,16 @@ class FastUpdate:
         self._expires = 0
         self._saved_remaining = 0
         self.request_id = None
+        self.request_action = None
         try:
             with open(path, "r") as request_file:
                 request = json.loads(request_file.read())
-            self.request_id = request["request_id"]
+            request_id = request["request_id"]
+            request_action = request.get("action", "activate_fast")
+            if request_action not in ("activate_fast", "deactivate_fast"):
+                raise ValueError("Invalid fast update action")
+            self.request_id = request_id
+            self.request_action = request_action
         except OSError as error:
             if not error.args or error.args[0] != 2:
                 print("Error reading fast update request:", error)
@@ -84,18 +90,25 @@ class FastUpdate:
             print("Error saving fast update state:", error)
             return False
 
-    def request(self):
-        if self.active() or self.request_id is not None:
+    def request(self, action="activate_fast"):
+        if action not in ("activate_fast", "deactivate_fast"):
+            raise ValueError("Invalid fast update action")
+        if self.request_id is not None:
+            return False
+        if action == "activate_fast" and self.active():
+            return False
+        if action == "deactivate_fast" and not self.active():
             return False
         request_id = "".join("%04x" % random.randint(0, 65535) for _ in range(4))
         try:
             with open(self._path + ".tmp", "w") as request_file:
-                request_file.write(json.dumps({"request_id": request_id}))
+                request_file.write(json.dumps({"action": action, "request_id": request_id}))
             os.rename(self._path + ".tmp", self._path)
         except OSError as error:
             print("Error saving fast update request:", error)
             return False
         self.request_id = request_id
+        self.request_action = action
         return True
 
     def accepted(self):
@@ -105,4 +118,5 @@ class FastUpdate:
             print("Error clearing fast update request:", error)
             return False
         self.request_id = None
+        self.request_action = None
         return True

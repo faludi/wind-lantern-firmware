@@ -30,7 +30,7 @@ from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
 
-version = "1.0.91"
+version = "1.0.92"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -103,8 +103,10 @@ SETUP_AP_TIMEOUT_SECONDS = 600
 terminateThread = False
 candle_running = False
 candle_output_lock = _thread.allocate_lock()
-FAST_UPDATE_ACKNOWLEDGMENT_MS = 1000
+FAST_UPDATE_ACKNOWLEDGMENT_MS = 500
 FAST_UPDATE_ACTIVE_ACKNOWLEDGMENT_MS = 200
+FAST_UPDATE_LONG_PRESS_ACKNOWLEDGMENT_MS = 1500
+BUTTON_LONG_PRESS_MS = 5000
 
 hardware = LanternHardware()
 setup_requested = hardware.setup_button_pressed()
@@ -303,13 +305,14 @@ async def update_settings():
     global last_reported_revision
     activated = False
     if fast_update.request_id is not None:
-        result = post_checkin_action({"action": "activate_fast", "request_id": fast_update.request_id})
+        action = fast_update.request_action
+        result = post_checkin_action({"action": action, "request_id": fast_update.request_id})
         if result and "fast_update_until" in result and "fast_update_remaining" in result:
-            activated = True
+            activated = action == "activate_fast"
             if fast_update.set_remote(result["fast_update_until"], result["fast_update_remaining"]):
                 fast_update.accepted()
         elif result:
-            print("Fast update activation response is missing its expiry")
+            print("Fast update mode response is missing its expiry")
     settings_url = get_settings_url()
     settings = fetch_settings(settings_url)
     if settings is not None:
@@ -361,34 +364,63 @@ async def update_settings():
         print("Keeping existing settings")
     return activated
 
-async def acknowledge_fast_update(duration_ms):
+async def acknowledge_fast_update(duration_ms, color=(0, 100, 0)):
     candle_output_lock.acquire()
     try:
-        hardware.set_status_color(0, 100, 0)
+        hardware.set_status_color(*color)
         wdt.feed()
         await asyncio.sleep_ms(duration_ms)
     finally:
         candle_output_lock.release()
 
 
-async def wait_with_watchdog(milliseconds, button_held):
-    """Wait for the next deadline, or a new debounced setup-button press."""
+async def wait_with_watchdog(milliseconds, button_state):
+    """Wait for the next deadline while detecting setup-button clicks and holds."""
+    def request_long_press_mode_change():
+        if fast_update.active():
+            return fast_update.request("deactivate_fast"), (100, 100, 0)
+        return fast_update.request(), (0, 100, 0)
+
     start_time = time.ticks_ms()
     while time.ticks_diff(time.ticks_ms(), start_time) < milliseconds:
         wdt.feed()
+        now = time.ticks_ms()
         pressed = hardware.setup_button_pressed()
-        if pressed and not button_held:
-            button_held = True
-            was_active = fast_update.active()
-            if fast_update.request():
+        if pressed:
+            if not button_state["held"]:
+                button_state["held"] = True
+                button_state["pressed_at"] = now
+                button_state["long_press_handled"] = False
+            elif (not button_state["long_press_handled"]
+                  and time.ticks_diff(now, button_state["pressed_at"]) >= BUTTON_LONG_PRESS_MS):
+                button_state["long_press_handled"] = True
+                requested, color = request_long_press_mode_change()
+                if requested:
+                    await acknowledge_fast_update(FAST_UPDATE_LONG_PRESS_ACKNOWLEDGMENT_MS, color)
+                    return button_state, True
+        elif button_state["held"]:
+            was_long_press = button_state["long_press_handled"]
+            long_press_elapsed = (
+                time.ticks_diff(now, button_state["pressed_at"]) >= BUTTON_LONG_PRESS_MS
+            )
+            button_state["held"] = False
+            button_state["pressed_at"] = None
+            button_state["long_press_handled"] = False
+            if long_press_elapsed and not was_long_press:
+                requested, color = request_long_press_mode_change()
+                if requested:
+                    await acknowledge_fast_update(FAST_UPDATE_LONG_PRESS_ACKNOWLEDGMENT_MS, color)
+                return button_state, requested
+            if not was_long_press:
+                if fast_update.active():
+                    await acknowledge_fast_update(FAST_UPDATE_ACTIVE_ACKNOWLEDGMENT_MS)
+                    return button_state, False
                 await acknowledge_fast_update(FAST_UPDATE_ACKNOWLEDGMENT_MS)
-                return button_held, True
-            if was_active:
-                await acknowledge_fast_update(FAST_UPDATE_ACTIVE_ACKNOWLEDGMENT_MS)
-        elif not pressed:
-            button_held = False
-        await asyncio.sleep_ms(min(100, max(1, milliseconds - time.ticks_diff(time.ticks_ms(), start_time))))
-    return button_held, False
+                return button_state, True
+            return button_state, False
+        remaining = milliseconds - time.ticks_diff(time.ticks_ms(), start_time)
+        await asyncio.sleep_ms(min(100, max(1, remaining)))
+    return button_state, False
 
 
 def scale_brightness(duty, brightness_override=None):
@@ -590,7 +622,7 @@ async def main():
         initial_time_sync_succeeded,
     )
     first_cycle_complete = False
-    button_held = False
+    button_state = {"held": False, "pressed_at": None, "long_press_handled": False}
     while True:
         wdt.feed()
         now = time.ticks_ms()
@@ -627,7 +659,9 @@ async def main():
             clear_reboot_backoff()
             first_cycle_complete = True
 
-        button_held, requested = await wait_with_watchdog(schedule.wait_ms(time.ticks_ms()), button_held)
+        button_state, requested = await wait_with_watchdog(
+            schedule.wait_ms(time.ticks_ms()), button_state
+        )
         if requested:
             schedule.schedule_settings_update(time.ticks_ms(), 0)
 
