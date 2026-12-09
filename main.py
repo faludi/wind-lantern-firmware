@@ -18,8 +18,10 @@ import os
 import sys
 import network
 
-version = "1.0.96"
+version = "1.0.97"
 print("Wind Lantern NatureAPI - Version:", version)
+
+time.sleep(2) # allow usb connection on startup
 
 def _file_exists(path):
     try:
@@ -108,8 +110,6 @@ from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
-
-time.sleep(2) # allow usb connection on startup
 
 # Wi-Fi credentials
 ssid = secrets.WIFI_SSID  # your SSID name
