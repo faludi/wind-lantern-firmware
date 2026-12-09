@@ -34,6 +34,7 @@ _GITHUB_API = 'https://api.github.com/repos'
 _GITHUB_RAW = 'https://raw.githubusercontent.com'
 _USER_AGENT = 'ugit-turfptax'
 _CONFIG_PATH = '/config.json'
+_STAGE_PATH = '/.ugit-stage'
 
 
 def _headers(token=''):
@@ -197,7 +198,7 @@ def _ensure_ignore(ignore):
     """Make sure config.json and ugit.py are always in the ignore list."""
     if ignore is None:
         ignore = []
-    protected = ['/ugit.py', _CONFIG_PATH, '/ugit.backup', '/ugit_log.txt', '/lib', '/sd']
+    protected = ['/ugit.py', _CONFIG_PATH, '/ugit.backup', '/ugit_log.txt', '/lib', '/sd', _STAGE_PATH]
     for p in protected:
         if p not in ignore:
             ignore.append(p)
@@ -369,14 +370,26 @@ def pull(filepath, raw_url, token=''):
     return written
 
 
+def _check_stage_absent():
+    try:
+        os.stat(_STAGE_PATH)
+    except OSError as e:
+        if e.args and e.args[0] == 2:
+            return
+        raise
+    raise OSError('Stale staging directory at %s; inspect and remove it before retrying' % _STAGE_PATH)
+
+
 def pull_all(user=None, repository=None, branch=None, token=None,
              ssid=None, password=None, ignore=None,
              isconnected=False, reset_after=False):
     """
     Sync device filesystem with a GitHub repository.
 
-    Only downloads files whose SHA1 hash differs from the local copy.
+    Stages and verifies all changed files before installing any of them.
     Deletes local files not present in the repo (except ignored files).
+    Raises on failure and does not reset. Installation is not atomic across
+    files; interruption during installation can still leave a partial update.
 
     All arguments are optional if config.json exists on the device.
     Explicit arguments override config.json values.
@@ -404,11 +417,14 @@ def pull_all(user=None, repository=None, branch=None, token=None,
         wificonnect(c['ssid'], c['password'])
 
     os.chdir('/')
+    _check_stage_absent()
     raw_base = '%s/%s/%s/%s/' % (_GITHUB_RAW, c['user'], c['repository'], c['branch'])
 
     # fetch repo tree from GitHub
     print('Fetching repository tree...')
     git_tree = pull_git_tree(c['user'], c['repository'], c['branch'], c['token'])
+    if git_tree.get('truncated'):
+        raise ValueError('GitHub returned an incomplete repository tree')
 
     # build local file tree with hashes
     print('Scanning local files...')
@@ -420,6 +436,7 @@ def pull_all(user=None, repository=None, branch=None, token=None,
     deleted = 0
     git_files = set()
 
+    changed = []
     for item in git_tree['tree']:
         path = item['path']
         # normalize to absolute path
@@ -427,11 +444,9 @@ def pull_all(user=None, repository=None, branch=None, token=None,
             path = '/' + path
 
         if item['type'] == 'tree':
-            try:
-                os.mkdir(path)
-            except:
-                pass
             continue
+        if item['type'] != 'blob':
+            raise ValueError('Unsupported repository entry: ' + path)
 
         git_files.add(path)
 
@@ -448,15 +463,54 @@ def pull_all(user=None, repository=None, branch=None, token=None,
             log.append(path + ' unchanged')
             continue
 
-        # download the file
+        if not git_sha or not isinstance(item.get('size'), int) or item['size'] < 0:
+            raise ValueError('Missing file hash or size: ' + path)
+        changed.append((path, item))
+
+    staged = []
+    if changed:
         try:
-            pull(path, raw_base + item['path'], c['token'])
-            updated += 1
-            log.append(path + ' updated')
-            print('  updated:', path)
-        except Exception as e:
-            log.append(path + ' FAILED: ' + str(e))
-            print('  FAILED:', path, e)
+            os.mkdir(_STAGE_PATH)
+        except OSError as e:
+            raise OSError('Cannot create %s; remove a stale staging directory if present: %s' %
+                          (_STAGE_PATH, e))
+        try:
+            for path, item in changed:
+                stage = _STAGE_PATH + '/' + str(len(staged))
+                staged.append((path, stage))
+                print('  downloading:', path)
+                written = pull(stage, raw_base + item['path'], c['token'])
+                if written != item['size'] or _file_size(stage) != item['size']:
+                    raise ValueError('Download size mismatch: ' + path)
+                if _local_file_hash(stage) != item['sha']:
+                    raise ValueError('Download hash mismatch: ' + path)
+
+            for path, stage in staged:
+                parts = path.split('/')
+                for i in range(1, len(parts)):
+                    directory = '/'.join(parts[:i])
+                    if directory and not _is_directory(directory):
+                        os.mkdir(directory)
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    if not e.args or e.args[0] != 2:
+                        raise
+                os.rename(stage, path)
+                updated += 1
+                log.append(path + ' updated')
+                print('  updated:', path)
+        finally:
+            for _, stage in staged:
+                try:
+                    os.remove(stage)
+                except OSError as e:
+                    if not e.args or e.args[0] != 2:
+                        print('Could not remove staged file:', stage, e)
+            try:
+                os.rmdir(_STAGE_PATH)
+            except OSError as e:
+                print('Could not remove staging directory:', _STAGE_PATH, e)
 
     # delete local files not in the repo (except ignored)
     for local_path in local_tree:
@@ -466,8 +520,8 @@ def pull_all(user=None, repository=None, branch=None, token=None,
                 deleted += 1
                 log.append(local_path + ' deleted')
                 print('  deleted:', local_path)
-            except:
-                log.append(local_path + ' delete failed')
+            except OSError as e:
+                raise OSError('Could not delete %s: %s' % (local_path, e))
 
     # write log
     summary = 'ugit: %d updated, %d skipped, %d deleted' % (updated, skipped, deleted)
@@ -766,6 +820,7 @@ def safe_pull_all(user=None, repository=None, branch=None, token=None,
         wificonnect(c['ssid'], c['password'])
 
     os.chdir('/')
+    _check_stage_absent()
 
     # step 1: gather info
     print('Pre-flight check...')
@@ -813,7 +868,7 @@ def safe_pull_all(user=None, repository=None, branch=None, token=None,
     except Exception as e:
         print('\nUpdate FAILED: %s' % str(e))
         print('Your backup is at /ugit.backup')
-        print('Run ugit.restore() to roll back.')
+        print('If installation started, inspect the files before using ugit.restore().')
         return None
 
     print('\nUpdate complete with backup at /ugit.backup')

@@ -30,7 +30,7 @@ from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
 
-version = "1.0.94"
+version = "1.0.95"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -529,23 +529,22 @@ def update_firmware():
     feeder = _start_feeder()
     try:
         gc.collect()
-        ugit.safe_pull_all(user='faludi', repository='wind-lantern-firmware', branch=None, token=None,
+        result = ugit.safe_pull_all(user='faludi', repository='wind-lantern-firmware', branch=None, token=None,
                         ssid=nature_client.ssid, password=nature_client.password, ignore=['/README.md', '/LICENSE', '/secrets.py', '/.gitignore', '/reboot_state.json', '/night_mode.json', '/night_mode.json.tmp', '/fast_update_request.json', '/fast_update_request.json.tmp', '/fast_update_state.json', '/fast_update_state.json.tmp'],
                         isconnected=True, reset_after=True)
         wdt.feed()
-        print("Safe firmware pull completed.")
+        if result is None:
+            print("Safe firmware pull failed or was aborted.")
+        else:
+            print("Safe firmware pull completed; reset was skipped.")
     except Exception as e:
         print("Safe firmware pull failed:", e)
-        if isinstance(e, MemoryError) or (isinstance(e, OSError) and e.args and e.args[0] == 12):
-            print("Out of memory; resetting to retry update with a clean heap.")
-            time.sleep(1)
-            reset()
-        # Update failed without a reset: bring the candle back.
-        terminateThread = False
-        _thread.start_new_thread(light_candle, ())
     finally:
         if feeder:
             feeder.deinit()
+        # A returning update did not reset the device.
+        terminateThread = False
+        _thread.start_new_thread(light_candle, ())
 
 def rand_flicker_sleep():
     """Sleep a random 30-100 ms between flicker updates."""
