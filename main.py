@@ -17,7 +17,86 @@ import json
 import os
 import sys
 import network
-import ugit
+
+version = "1.0.96"
+print("Wind Lantern NatureAPI - Version:", version)
+
+def _file_exists(path):
+    try:
+        os.stat(path)
+        return True
+    except OSError as error:
+        if error.args and error.args[0] == 2:
+            return False
+        raise
+
+
+def _same_file(first, second):
+    with open(first, "rb") as a, open(second, "rb") as b:
+        while True:
+            chunk = a.read(512)
+            if chunk != b.read(512):
+                return False
+            if not chunk:
+                return True
+
+
+def load_updater():
+    """Install a different candidate, retaining the previous updater for recovery."""
+    installed = "/ugit.py"
+    candidate = "/ugit_candidate.py"
+    backup = "/lib/ugit_previous.py"
+    temporary = "/lib/ugit_next.tmp"
+    try:
+        if not _file_exists(installed) and _file_exists(backup):
+            os.rename(backup, installed)
+            print("Recovered previous ugit after interrupted installation")
+        if _file_exists(candidate) and (
+            not _file_exists(installed) or not _same_file(candidate, installed)
+        ):
+            if not _file_exists("/lib"):
+                os.mkdir("/lib")
+            with open(candidate, "rb") as source, open(temporary, "wb") as target:
+                while True:
+                    chunk = source.read(512)
+                    if not chunk:
+                        break
+                    target.write(chunk)
+            if not _same_file(candidate, temporary):
+                raise OSError("Updater copy verification failed")
+            if _file_exists(installed):
+                if _file_exists(backup):
+                    os.remove(backup)
+                os.rename(installed, backup)
+            os.rename(temporary, installed)
+            print("Installed ugit candidate")
+    except OSError as error:
+        print("Could not install ugit candidate:", error)
+        if not _file_exists(installed) and _file_exists(backup):
+            os.rename(backup, installed)
+            print("Recovered previous ugit")
+
+    try:
+        import ugit
+        if not callable(getattr(ugit, "safe_pull_all", None)):
+            raise ValueError("ugit has no safe_pull_all")
+        return ugit
+    except Exception as error:
+        if not _file_exists(backup):
+            raise
+        print("Could not load ugit; restoring previous updater:", error)
+        if _file_exists(installed):
+            os.remove(installed)
+        os.rename(backup, installed)
+        if "ugit" in sys.modules:
+            del sys.modules["ugit"]
+        import ugit
+        if not callable(getattr(ugit, "safe_pull_all", None)):
+            raise ValueError("restored ugit has no safe_pull_all")
+        return ugit
+
+
+ugit = load_updater()
 from nature_api import Client
 from clock_service import LanternClock
 from lantern_hardware import LanternHardware
@@ -29,9 +108,6 @@ from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
-
-version = "1.0.95"
-print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
 
