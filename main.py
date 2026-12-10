@@ -18,7 +18,7 @@ import os
 import sys
 import network
 
-version = "1.0.97"
+version = "1.0.98"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -165,6 +165,7 @@ night_mode_target = initial_brightness
 night_mode_fade_from = initial_brightness
 night_mode_fade_to = initial_brightness
 night_mode_fade_start = None
+night_mode_brightness_settings = (runtime_settings["lantern_brightness"], runtime_settings["night_brightness"])
 initial_time_sync_complete = False
 night_mode_next_update = 0
 night_mode_next_save = None
@@ -520,15 +521,19 @@ def is_night_window(local_hour, start_hour, end_hour):
 
 def update_night_mode_state():
     """Return current brightness, fading over 15s between day and night levels."""
-    global night_mode_current, night_mode_target, night_mode_fade_from, night_mode_fade_to, night_mode_fade_start, night_mode_next_update, night_mode_next_save, night_mode_persisted, night_mode_active
+    global night_mode_current, night_mode_target, night_mode_fade_from, night_mode_fade_to, night_mode_fade_start, night_mode_next_update, night_mode_next_save, night_mode_persisted, night_mode_active, night_mode_brightness_settings
     night_mode_fade_time = 15000  # 15 seconds
+    brightness_settings = (runtime_settings["lantern_brightness"], runtime_settings["night_brightness"])
+    previous_brightness_settings = night_mode_brightness_settings
+    night_mode_brightness_settings = brightness_settings
     if not initial_time_sync_complete:
-        night_mode_current = runtime_settings["night_brightness" if night_mode_persisted else "lantern_brightness"]
+        night_mode_current = brightness_settings[1 if night_mode_persisted else 0]
         night_mode_target = night_mode_current
         return night_mode_current
     now = time.ticks_ms()
+    fast_brightness_change = fast_update.active() and brightness_settings != previous_brightness_settings
     # Skip recompute on most frames; the flicker loop calls this far more often than the state can change.
-    if night_mode_fade_start is None and time.ticks_diff(now, night_mode_next_update) < 0:
+    if not fast_brightness_change and night_mode_fade_start is None and time.ticks_diff(now, night_mode_next_update) < 0:
         return night_mode_current
     night_mode_next_update = time.ticks_add(now, NIGHT_MODE_UPDATE_INTERVAL_MS)
 
@@ -546,9 +551,14 @@ def update_night_mode_state():
             night_mode_next_save = None
         else:
             night_mode_next_save = time.ticks_add(now, NIGHT_MODE_UPDATE_INTERVAL_MS)
-    target = runtime_settings["night_brightness" if is_night else "lantern_brightness"]
+    brightness_index = 1 if is_night else 0
+    target = brightness_settings[brightness_index]
 
-    if night_mode_target != target:
+    if fast_brightness_change and target != previous_brightness_settings[brightness_index]:
+        night_mode_current = target
+        night_mode_target = target
+        night_mode_fade_start = None
+    elif night_mode_target != target:
         night_mode_fade_from = night_mode_current
         night_mode_fade_to = target
         night_mode_fade_start = now
