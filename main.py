@@ -10,7 +10,6 @@ from machine import reset, WDT
 import time
 import random
 import _thread
-import requests
 import secrets
 import gc
 import json
@@ -18,7 +17,7 @@ import os
 import sys
 import network
 
-version = "1.0.98"
+version = "1.0.99"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -110,6 +109,7 @@ from settings_state import LanternSettings
 from weather_service import fetch_current_wind, format_weather_timestamp
 from night_mode import load_night_mode, save_night_mode
 from fast_update import FastUpdate, FAST_UPDATE_INTERVAL_MS
+from lantern_auth import LanternAuth
 
 # Wi-Fi credentials
 ssid = secrets.WIFI_SSID  # your SSID name
@@ -321,14 +321,13 @@ def apply_settings(values, fallback=None):
         wind_manager.set_flicker_intensity(runtime_settings["flicker_intensity"])
 
 def post_checkin_action(payload, url=None):
-    response = None
     try:
         wdt.feed()
-        response = requests.post(url if url is not None else get_settings_url(), json=payload, timeout=8)
-        if response.status_code != 200:
-            print("Settings action failed with HTTP status:", response.status_code)
+        auth = LanternAuth(secrets, get_lantern_mac(), runtime_settings["settings_endpoint"], wdt.feed)
+        status, result = auth.checkin("POST", url if url is not None else get_settings_url(), payload)
+        if status != 200:
+            print("Settings action failed with HTTP status:", status)
             return False
-        result = response.json()
         if not isinstance(result, dict) or result.get("ok") is not True:
             print("Settings action returned an invalid response:", result)
             return False
@@ -337,28 +336,21 @@ def post_checkin_action(payload, url=None):
         print("Error sending settings action:", error)
         return False
     finally:
-        if response is not None:
-            try:
-                response.close()
-            except Exception as error:
-                print("Error closing settings response:", error)
         gc.collect()
 
 def fetch_settings(url):
     """GET a URL and return its parsed JSON, or None on error."""
     for attempt in range(3):
-        response = None
         try:
             # Free fragmented heap before the large network/JSON allocations
             gc.collect()
             print('Free memory:', gc.mem_free())
             wdt.feed()
-            response = requests.get(url, timeout=8)
-            print('Response code: ', response.status_code)
-            if response.status_code != 200:
-                raise ValueError("Settings HTTP status: %s" % response.status_code)
-            text = response.text
-            config_raw = json.loads(text)
+            auth = LanternAuth(secrets, get_lantern_mac(), runtime_settings["settings_endpoint"], wdt.feed)
+            status, config_raw = auth.checkin("GET", url)
+            print('Response code: ', status)
+            if status != 200:
+                raise ValueError("Settings HTTP status: %s" % status)
             if not isinstance(config_raw, dict) or "error" in config_raw:
                 raise ValueError("Invalid settings response")
             print('Configuration: ', config_raw)
@@ -367,11 +359,6 @@ def fetch_settings(url):
             print('Error fetching settings (attempt %d/3):' % (attempt + 1), e)
             sys.print_exception(e)
         finally:
-            if response is not None:
-                try:
-                    response.close()
-                except Exception:
-                    pass
             gc.collect()
         time.sleep(1)
     return None
@@ -380,6 +367,10 @@ def fetch_settings(url):
 async def update_settings():
     """Pull remote settings, resolve the address to coordinates, save, and optionally update firmware."""
     global last_reported_revision
+    auth = LanternAuth(secrets, get_lantern_mac(), runtime_settings["settings_endpoint"], wdt.feed)
+    wdt.feed()
+    if not auth.ensure_ready():
+        return False
     activated = False
     if fast_update.request_id is not None:
         action = fast_update.request_action
