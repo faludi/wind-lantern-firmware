@@ -17,7 +17,7 @@ import os
 import sys
 import network
 
-version = "1.0.99"
+version = "1.1.0"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
