@@ -325,6 +325,8 @@ def post_checkin_action(payload, url=None):
         wdt.feed()
         auth = LanternAuth(secrets, get_lantern_mac(), runtime_settings["settings_endpoint"], wdt.feed)
         status, result = auth.checkin("POST", url if url is not None else get_settings_url(), payload)
+        if status == 403 and isinstance(result, dict) and result.get("error") == "key_revoked":
+            return False
         if status != 200:
             print("Settings action failed with HTTP status:", status)
             return False
@@ -349,6 +351,8 @@ def fetch_settings(url):
             auth = LanternAuth(secrets, get_lantern_mac(), runtime_settings["settings_endpoint"], wdt.feed)
             status, config_raw = auth.checkin("GET", url)
             print('Response code: ', status)
+            if status == 403 and isinstance(config_raw, dict) and config_raw.get("error") == "key_revoked":
+                return None
             if status != 200:
                 raise ValueError("Settings HTTP status: %s" % status)
             if not isinstance(config_raw, dict) or "error" in config_raw:
@@ -375,6 +379,8 @@ async def update_settings():
     if fast_update.request_id is not None:
         action = fast_update.request_action
         result = post_checkin_action({"action": action, "request_id": fast_update.request_id})
+        if not getattr(secrets, "LANTERN_KEY", None):
+            return False
         if result and "fast_update_until" in result and "fast_update_remaining" in result:
             activated = action == "activate_fast"
             if fast_update.set_remote(result["fast_update_until"], result["fast_update_remaining"]):
