@@ -17,7 +17,7 @@ import os
 import sys
 import network
 
-version = "1.1.0"
+version = "1.1.1"
 print("Wind Lantern NatureAPI - Version:", version)
 
 time.sleep(2) # allow usb connection on startup
@@ -352,6 +352,9 @@ def fetch_settings(url):
             status, config_raw = auth.checkin("GET", url)
             print('Response code: ', status)
             if status == 403 and isinstance(config_raw, dict) and config_raw.get("error") == "key_revoked":
+                return None
+            if status == 403:
+                print('Lantern key rejected by server; an administrator must reset enrollment')
                 return None
             if status != 200:
                 raise ValueError("Settings HTTP status: %s" % status)

@@ -34,6 +34,10 @@ class LanternAuth:
         self.secrets.LANTERN_KEY = key
         self.secrets.LANTERN_KEY_PENDING = pending
 
+    @staticmethod
+    def _valid_key(key):
+        return isinstance(key, str) and len(key) == 64 and all(c in "0123456789abcdef" for c in key)
+
     def _request(self, method, path, payload=None, key=None):
         if self.feed_watchdog is not None:
             self.feed_watchdog()
@@ -47,6 +51,11 @@ class LanternAuth:
         key = getattr(self.secrets, "LANTERN_KEY", None)
         pending = getattr(self.secrets, "LANTERN_KEY_PENDING", False)
         try:
+            if key and not self._valid_key(key):
+                self._save(None, False)
+                key = None
+                pending = False
+                print("Lantern key is malformed; replacement will be requested")
             if not key:
                 status, result = self._request("POST", self._key_path(), {"action": "request", "mac": self.mac})
                 if status != 200 or not isinstance(result, dict):
@@ -77,8 +86,13 @@ class LanternAuth:
         if not url.startswith(endpoint + "?"):
             raise ValueError("Invalid check-in URL")
         _, _, _, path = secure_http.endpoint_parts(endpoint, self.origin)
-        status, result = self._request(method, path + url[len(endpoint):], payload,
-                                       getattr(self.secrets, "LANTERN_KEY", None))
+        key = getattr(self.secrets, "LANTERN_KEY", None)
+        if key and not self._valid_key(key):
+            # Check in without a key so the server can report the problem to the administrator
+            self._save(None, False)
+            key = None
+            print("Lantern key is malformed; replacement will be requested")
+        status, result = self._request(method, path + url[len(endpoint):], payload, key)
         if status == 403 and isinstance(result, dict) and result.get("error") == "key_revoked":
             if getattr(self.secrets, "LANTERN_KEY", None):
                 self._save(None, False)
